@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>易班十周年头像框</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+
+<body>
+  <div class="container">
+    <!-- 头图 -->
+    <img class="headImage" id="topImg" src="./img/top.png" alt="">
+
+    <!-- 相框选择 -->
+    <div class='imgContainer'>
+      <img src='./img/yiban.png' class='frameImgThumb' data-img='./img/yiban.png' alt="">
+      <!-- 可以添加更多相框图片 -->
+      <!-- <img src='./pages/img/yiban2.png' class='frameImgThumb' data-img='./pages/img/yiban2.png' alt="相框2"> -->
+    </div>
+
+    <!-- 头像预览 -->
+    <div id='avatarPreview'>
+      <!-- 头像预览容器 -->
+      <div class='avatarContainer'>
+        <div class='imgOverlay'>
+          <img id="previewImg" src="" alt="">
+        </div>
+        <img id="framePreview" src="" class="frameImg" alt="">
+      </div>
+
+      <!-- 按钮 -->
+      <div class='buttons'>
+        <label for="avatarInput" class="file-label">请选择头像</label>
+        <input type="file" id="avatarInput" accept="image/*">
+        <button id='saveImg' class="highlightButton" disabled>保存头像</button>
+      </div>
+    </div>
+
+    <!-- 编辑区域 (默认隐藏) -->
+    <div id="editContainer" style="display: none;">
+      <div id="edit">
+        <img id="editImage" src="" alt="编辑图片">
+        <div class="movable-area">
+          <div class="movable-view">
+            <img id="grid" src="./img/grid.png" alt="">
+          </div>
+        </div>
+      </div>
+      <button id="resetBtn" onclick="resetOffset()">重置裁剪框</button>
+    </div>
+
+    <!-- 底图 -->
+    <img class="headImage" id='bottomImg' src="./img/bottom.png" alt="">
+
+    <!-- 底部文字 -->
+    <div id="footerText">佛大易班技术部</div>
+  </div>
+
+  <!-- Canvas用于合成图片 -->
+  <div class='canvasContainer'>
+    <canvas width="640" height="640" id="myCanvas"></canvas>
+  </div>
+
+  <script>
+    // 常量定义
+    const avatarWidth = 640.0;
+    const reservedPaddingProportion = 0.1;
+    const availableSpace = 750.0 * (1 - reservedPaddingProportion);
+    const oriImgWidth = availableSpace;
+    const gridOverflowX = 506.0;
+    const gridOverflowY = 506.0;
+    const previewWidth = 150.0;
+
+    // 全局变量
+    let backgroundImgSrc = "";
+    let tplImgSrc = "";
+    let imgAspectRatio = 1;
+    let imgScale = 1;
+    let imgOffsetX = 0;
+    let imgOffsetY = 0;
+    let windowWidth = window.innerWidth;
+    // 调整初始位置为0，配合新的movable-area定位
+    let movableViewX = 0;
+    let movableViewY = 0;
+    let isDragging = false;
+    let startX, startY;
+    let scale = 1;
+    let startScale = 1;
+    let touchDistance = 0;
+
+    // DOM元素
+    const previewImg = document.getElementById('previewImg');
+    const framePreview = document.getElementById('framePreview');
+    const editImage = document.getElementById('editImage');
+    const movableView = document.querySelector('.movable-view');
+    const editContainer = document.getElementById('editContainer');
+    const saveImgBtn = document.getElementById('saveImg');
+    const avatarInput = document.getElementById('avatarInput');
+    const imageInput = document.getElementById('imageInput');
+    const frameThumbs = document.querySelectorAll('.frameImgThumb');
+
+    // 初始化
+    window.addEventListener('load', () => {
+      // 相框选择事件
+      frameThumbs.forEach(thumb => {
+        thumb.addEventListener('click', (e) => {
+          frameThumbs.forEach(t => t.classList.remove('selected'));
+          e.target.classList.add('selected');
+          tplImgSrc = e.target.dataset.img;
+          framePreview.src = tplImgSrc;
+          checkSaveButton();
+        });
+      });
+
+      // 初始化移动视图位置
+      updateMovableViewPosition();
+
+      // 绑定拖拽事件
+      bindDragEvents();
+
+      // 绑定缩放事件
+      bindScaleEvents();
+
+      // 监听窗口大小变化，更新位置（防止缩放后内容偏移）
+      window.addEventListener('resize', () => {
+        windowWidth = window.innerWidth;
+        updateMovableViewPosition();
+        updateOffset();
+      });
+    });
+
+    // 检查保存按钮状态
+    function checkSaveButton() {
+      saveImgBtn.disabled = !(backgroundImgSrc && tplImgSrc);
+    }
+
+    // 选择头像
+    avatarInput.addEventListener('change', (e) => {
+      handleImageSelect(e);
+    });
+
+    // 选择图片
+    imageInput.addEventListener('change', (e) => {
+      handleImageSelect(e);
+    });
+
+    // 处理图片选择
+    function handleImageSelect(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        backgroundImgSrc = event.target.result;
+        previewImg.src = backgroundImgSrc;
+        editImage.src = backgroundImgSrc;
+        editContainer.style.display = 'block';
+        checkSaveButton();
+        resetOffset();
+
+        // 滚动到预览区域
+        document.getElementById('avatarPreview').scrollIntoView({ behavior: 'smooth' });
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // 绑定拖拽事件
+    function bindDragEvents() {
+      const movable = document.querySelector('.movable-view');
+
+      movable.addEventListener('mousedown', startDrag);
+      document.addEventListener('mousemove', drag);
+      document.addEventListener('mouseup', endDrag);
+
+      // 触摸设备支持
+      movable.addEventListener('touchstart', startDragTouch);
+      document.addEventListener('touchmove', dragTouch);
+      document.addEventListener('touchend', endDrag);
+    }
+
+    // 开始拖拽
+    function startDrag(e) {
+      isDragging = true;
+      startX = e.clientX - movableViewX;
+      startY = e.clientY - movableViewY;
+      // 防止拖拽时选中文字
+      e.preventDefault();
+    }
+
+    // 触摸开始拖拽
+    function startDragTouch(e) {
+      if (e.touches.length === 1) {
+        isDragging = true;
+        startX = e.touches[0].clientX - movableViewX;
+        startY = e.touches[0].clientY - movableViewY;
+        e.preventDefault();
+      } else if (e.touches.length === 2) {
+        // 双指缩放开始
+        startScale = scale;
+        const touch1 = e.touches[0];
+        const touch2 = e.touches[1];
+        touchDistance = getDistance(touch1, touch2);
+        e.preventDefault();
+      }
+    }
+
+    // 拖拽中
+    function drag(e) {
+      if (!isDragging) return;
+      e.preventDefault();
+      movableViewX = e.clientX - startX;
+      movableViewY = e.clientY - startY;
+      updateMovableViewPosition();
+      updateOffset();
+    }
+
+    // 触摸拖拽中
+    function dragTouch(e) {
+      e.preventDefault();
+      if (e.touches.length === 1 && isDragging) {
+        movableViewX = e.touches[0].clientX - startX;
+        movableViewY = e.touches[0].clientY - startY;
+        updateMovableViewPosition();
+        updateOffset();
+      } else if (e.touches.length === 2) {
+        // 双指缩放
+        const touch1 = e.touches[0];
+        const touch2 = e.touches[1];
+        const newDistance = getDistance(touch1, touch2);
+        scale = startScale * (newDistance / touchDistance);
+
+        // 限制缩放范围
+        scale = Math.min(Math.max(scale, 0.4), 1.5);
+        updateScale();
+        updateOffset();
+      }
+    }
+
+    // 结束拖拽
+    function endDrag() {
+      isDragging = false;
+    }
+
+    // 绑定缩放事件 (鼠标滚轮)
+    function bindScaleEvents() {
+      const movableArea = document.querySelector('.movable-area');
+      movableArea.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        // 滚轮缩放
+        const delta = e.deltaY > 0 ? -0.1 : 0.1;
+        scale = Math.min(Math.max(scale + delta, 0.4), 1.5);
+        updateScale();
+        updateOffset();
+      });
+    }
+
+    // 计算两点距离
+    function getDistance(touch1, touch2) {
+      const dx = touch2.clientX - touch1.clientX;
+      const dy = touch2.clientY - touch1.clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    // 更新移动视图位置（适配新的transform定位）
+    function updateMovableViewPosition() {
+      movableView.style.transform = `translate(-50%, -50%) translate(${movableViewX}px, ${movableViewY}px)`;
+    }
+
+    // 更新缩放（适配新的transform定位）
+    function updateScale() {
+      movableView.style.transform = `translate(-50%, -50%) translate(${movableViewX}px, ${movableViewY}px) scale(${scale})`;
+      imgScale = oriImgWidth / (oriImgWidth * scale);
+    }
+
+    // 更新偏移量（调整计算公式，适配新的定位）
+    function updateOffset() {
+      // 简化偏移量计算，根据实际需求调整
+      imgOffsetX = movableViewX * previewWidth / oriImgWidth / (windowWidth / 750);
+      imgOffsetY = movableViewY * previewWidth / oriImgWidth / (windowWidth / 750);
+      const previewImg = document.getElementById('previewImg');
+      if (previewImg) {
+        // 应用偏移和缩放（注意：缩放需要配合编辑区域的scale值）
+        previewImg.style.transform = `translate(${imgOffsetX}px, ${imgOffsetY}px) scale(${scale})`;
+      }
+    }
+
+    // 重置偏移
+    function resetOffset() {
+      scale = 1;
+      movableViewX = 0;
+      movableViewY = 0;
+      updateMovableViewPosition();
+      updateScale();
+      updateOffset();
+    }
+
+    // 图片加载完成后获取比例
+    editImage.addEventListener('load', (e) => {
+      imgAspectRatio = e.target.height / e.target.width;
+    });
+
+    // 保存图片
+    saveImgBtn.addEventListener('click', saveImg);
+
+    function saveImg() {
+      const canvas = document.getElementById('myCanvas');
+      const ctx = canvas.getContext('2d');
+
+      // 清空画布
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // 重新计算偏移量（适配定位逻辑）
+      const scaleRatio = windowWidth / 750; // 屏幕缩放比例
+      const offsetX = imgOffsetX * avatarWidth / previewWidth * scaleRatio * imgScale;
+      const offsetY = imgOffsetY * avatarWidth / previewWidth * scaleRatio * imgScale;
+
+      // 创建图片对象绘制
+      const bgImg = new Image();
+      bgImg.crossOrigin = 'anonymous'; // 解决跨域问题
+      bgImg.onload = () => {
+        // 绘制用户头像
+        ctx.drawImage(
+          bgImg,
+          -offsetX,
+          -offsetY,
+          avatarWidth * imgScale,
+          avatarWidth * imgScale * imgAspectRatio
+        );
+
+        const frameImg = new Image();
+        frameImg.crossOrigin = 'anonymous';
+        frameImg.onload = () => {
+          // 绘制头像框
+          ctx.drawImage(frameImg, 0, 0, avatarWidth, avatarWidth);
+
+          // 生成图片URL
+          const imgURL = canvas.toDataURL('image/png');
+
+          // 1. 尝试下载图片（桌面端）
+          const link = document.createElement('a');
+          link.download = '易班十周年头像.png';
+          link.href = imgURL;
+          link.click();
+
+          // 2. 显示提示引导用户保存到相册（移动端）
+          setTimeout(() => {
+            // 创建临时图片弹窗，方便用户长按保存
+            const tempImg = document.createElement('img');
+            tempImg.src = imgURL;
+            tempImg.style.maxWidth = '90%';
+            tempImg.style.border = '2px solid white';
+            tempImg.style.borderRadius = '8px';
+
+            // 创建弹窗容器
+            const modal = document.createElement('div');
+            modal.style.position = 'fixed';
+            modal.style.top = '0';
+            modal.style.left = '0';
+            modal.style.width = '100%';
+            modal.style.height = '100%';
+            modal.style.backgroundColor = 'rgba(0,0,0,0.8)';
+            modal.style.display = 'flex';
+            modal.style.flexDirection = 'column';
+            modal.style.alignItems = 'center';
+            modal.style.justifyContent = 'center';
+            modal.style.zIndex = '9999';
+            modal.style.padding = '20px';
+
+            // 提示文字
+            const tipText = document.createElement('p');
+            tipText.textContent = '长按图片保存到相册';
+            tipText.style.color = 'white';
+            tipText.style.marginTop = '20px';
+            tipText.style.fontSize = '16px';
+
+            // 关闭按钮
+            const closeBtn = document.createElement('button');
+            closeBtn.textContent = '关闭';
+            closeBtn.style.marginTop = '20px';
+            closeBtn.className = 'highlightButton';
+            closeBtn.onclick = () => {
+              document.body.removeChild(modal);
+            };
+
+            modal.appendChild(tempImg);
+            modal.appendChild(tipText);
+            modal.appendChild(closeBtn);
+            document.body.appendChild(modal);
+
+          }, 300); // 延迟显示，确保下载触发后再弹窗
+        };
+        frameImg.src = tplImgSrc;
+      };
+      bgImg.src = backgroundImgSrc;
+    }
+  </script>
+</body>
+
+</html>
